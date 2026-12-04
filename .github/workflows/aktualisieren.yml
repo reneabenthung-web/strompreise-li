@@ -28,7 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+      url: ${{ steps.deploy.outputs.page_url || steps.deploy2.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
 
@@ -51,15 +51,27 @@ jobs:
         with:
           path: _site
 
-      - id: deploy
-        uses: actions/deploy-pages@v5
-
-      # Den ergänzten Verlauf speichern. Das tägliche Speichern hält zugleich den geplanten
-      # Ablauf aktiv (GitHub pausiert ihn sonst nach 60 Tagen ohne Änderung).
+      # Den ergänzten Verlauf speichern (vor dem Veröffentlichen, damit er auch bei einer
+      # Störung von GitHub Pages erhalten bleibt). Das tägliche Speichern hält zugleich den
+      # geplanten Ablauf aktiv (GitHub pausiert ihn sonst nach 60 Tagen ohne Änderung).
       - name: Verlauf speichern
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add verlauf.json stunden
           git commit -m "Verlauf bis $(date -u +%Y-%m-%d)" || exit 0
-          git push
+          git pull --rebase -q && git push
+
+      # Veröffentlichen. GitHub meldet dabei gelegentlich «No artifacts named github-pages»,
+      # obwohl die Datei hochgeladen ist: dann nach einer Pause einmal wiederholen.
+      - id: deploy
+        uses: actions/deploy-pages@v5
+        continue-on-error: true
+
+      - name: Kurz warten vor zweitem Versuch
+        if: steps.deploy.outcome == 'failure'
+        run: sleep 90
+
+      - id: deploy2
+        if: steps.deploy.outcome == 'failure'
+        uses: actions/deploy-pages@v5
