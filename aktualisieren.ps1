@@ -30,6 +30,25 @@ function Hole($url) {
     }
 }
 
+# Ersatzquelle, wenn Energy-Charts ausfällt: SMARD (Bundesnetzagentur), Reihe 259 = Day-Ahead Schweiz.
+# Wochendateien in Viertelstunden; Ergebnis im gleichen Format wie Energy-Charts.
+function Hole-Smard([datetime]$von) {
+    $basis = 'https://www.smard.de/app/chart_data/259/DE/'
+    $ab = [DateTimeOffset]::new([TimeZoneInfo]::ConvertTimeToUtc([DateTime]::SpecifyKind($von, 'Unspecified'), $tz)).ToUnixTimeSeconds()
+    $wochen = @((Hole ($basis + 'index_quarterhour.json') | ConvertFrom-Json).timestamps | Where-Object { $_ / 1000 -gt $ab - 8 * 86400 } | Sort-Object)
+    $ts = New-Object System.Collections.Generic.List[string]
+    $ps = New-Object System.Collections.Generic.List[string]
+    foreach ($woche in $wochen) {
+        foreach ($wert in (Hole ($basis + "259_DE_quarterhour_$woche.json") | ConvertFrom-Json).series) {
+            $s = [long]($wert[0] / 1000)
+            if ($s -lt $ab -or $null -eq $wert[1]) { continue }
+            $ts.Add([string]$s); $ps.Add((Zahl $wert[1]))
+        }
+    }
+    if ($ts.Count -eq 0) { throw 'SMARD lieferte keine Preise' }
+    return '{"unix_seconds":[' + ($ts -join ',') + '],"price":[' + ($ps -join ',') + ']}'
+}
+
 function Zahl($wert) { if ($null -eq $wert) { 'null' } else { ([double]$wert).ToString('0.###', $inv) } }
 
 # Zeitzone Zürich (Windows- und Linux-Name)
@@ -74,7 +93,12 @@ try {
     # Aktuelle Preise: letzte 31 Tage bis übermorgen
     $start = $heute.AddDays(-31).ToString('yyyy-MM-dd')
     $ende  = $heute.AddDays(2).ToString('yyyy-MM-dd')
-    $aktuellJson = Hole "https://api.energy-charts.info/price?bzn=CH&start=$start&end=$ende"
+    try {
+        $aktuellJson = Hole "https://api.energy-charts.info/price?bzn=CH&start=$start&end=$ende"
+    } catch {
+        Schreibe-Log ("Energy-Charts nicht erreichbar (" + $_.Exception.Message + "), nehme SMARD")
+        $aktuellJson = Hole-Smard $heute.AddDays(-31)
+    }
     $aktuell = $aktuellJson | ConvertFrom-Json
 
     $tage = @{}
@@ -88,6 +112,7 @@ try {
         if (-not $neu -and (Test-Path (Join-Path $stundenOrdner "$jahr.json"))) { continue }
         $von = "$jahr-01-01"; $bis = "$jahr-12-31"
         if ($jahr -eq $heute.Year) { $bis = $start }
+        if ($bis -le $von) { continue }   # Jahresanfang: die letzten 31 Tage decken das neue Jahr schon ab
         Write-Output "Lade Verlauf $jahr ..."
         Sammle-Tage ((Hole "https://api.energy-charts.info/price?bzn=CH&start=$von&end=$bis") | ConvertFrom-Json) $tage $stunden
         if ($null -eq $fruehestesJahr) { $fruehestesJahr = $jahr }
